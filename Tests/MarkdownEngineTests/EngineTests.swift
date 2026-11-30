@@ -1086,6 +1086,83 @@ import EditorKit
         window.contentViewController = nil
     }
 
+    @Test func richToSourceKeepsVisibleHeadingCaret() throws {
+        let surroundingText = String(repeating: "## Section\n\nParagraph **bold** text.\n\n", count: 30)
+        let source = surroundingText + "![](images/sample.png)\n\n###### Smaller heading\n##### 就很好 \nParagraph below.\n\n" + surroundingText
+        let session = DocumentSession(source: source)
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        let image = NSImage(size: NSSize(width: 600, height: 500))
+        controller.imageProvider = { _ in image }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.makeKeyAndOrderFront(nil)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
+        controller.view.layoutSubtreeIfNeeded()
+        let editor = try #require(controller.textView)
+        window.makeFirstResponder(editor)
+        let clip = try #require(editor.enclosingScrollView?.contentView)
+        let sourceWord = (source as NSString).range(of: "就很好")
+        try #require(sourceWord.location != NSNotFound)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        func caretY() -> CGFloat {
+            layout.ensureLayout(for: container)
+            let glyph = layout.glyphIndexForCharacter(at: editor.selectedRange().location)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + editor.textContainerOrigin.y
+        }
+        for atEnd in [false, true] {
+            for viewportOffset: CGFloat in [12, 100, 225, 350, 525, 650] {
+                controller.mode = .richText
+                let word = (editor.string as NSString).range(of: "就很好")
+                try #require(word.location != NSNotFound)
+                editor.setSelectedRange(NSRange(location: atEnd ? NSMaxRange(word) : word.location, length: 0))
+                editor.scroll(NSPoint(x: 0, y: caretY() - viewportOffset))
+                let before = caretY() - clip.bounds.minY
+                #expect(abs(before - viewportOffset) < 1)
+                try #require(before >= 0 && before < clip.bounds.height)
+                controller.mode = .source
+                window.displayIfNeeded()
+                #expect(editor.selectedRange().location == (atEnd ? NSMaxRange(sourceWord) : sourceWord.location))
+                let after = caretY() - clip.bounds.minY
+                #expect(abs(after - before) < 1, "atEnd=\(atEnd), before=\(before), after=\(after)")
+            }
+        }
+    }
+
+    @Test func modeSwitchRoundTripKeepsWrappedParagraphPosition() throws {
+        _ = NSApplication.shared
+        let paragraph = (0..<140).map { "word\($0)" }.joined(separator: " ")
+        let source = Array(repeating: "## Heading\n\n\(paragraph)\n\n", count: 8).joined()
+        let session = DocumentSession(source: source)
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.makeKeyAndOrderFront(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        let editor = try #require(controller.textView)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let clip = try #require(editor.enclosingScrollView?.contentView)
+        for initialMode in [EditorMode.source, .richText] {
+            controller.mode = initialMode
+            layout.ensureLayout(for: container)
+            let range = (editor.string as NSString).range(of: "word90")
+            let glyph = layout.glyphIndexForCharacter(at: range.location)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            editor.scroll(NSPoint(x: 0, y: line.minY + editor.textContainerOrigin.y + 3))
+            let original = clip.bounds.minY
+            for _ in 0..<3 {
+                controller.mode = initialMode == .source ? .richText : .source
+                controller.mode = initialMode
+                #expect(abs(clip.bounds.minY - original) < 1)
+            }
+        }
+    }
+
     @Test func sourceToRichSwitchDoesNotClampToShorterDocumentEnd() async throws {
         @MainActor final class Scrolls {
             let clip: NSClipView

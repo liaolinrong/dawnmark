@@ -47,7 +47,7 @@ import AppKit
             if textView?.isComposing == true || textView?.hasMarkedText() == true { pendingMode = newValue; return }
             if isViewLoaded {
                 session.selectedSourceRange = selectedSourceRange()
-                modeViewportAnchor = captureViewportAnchor()
+                modeViewportAnchor = captureViewportAnchor(keepingVisibleCaret: true)
             }
             currentMode = newValue
             if newValue == .richText, session.renderSnapshot?.source != session.source {
@@ -63,8 +63,10 @@ import AppKit
         let sourceOffset: Int
         let lineFraction: CGFloat
         let atTop: Bool
+        var caretOffset: CGFloat?
     }
     private var modeViewportAnchor: ViewportAnchor?
+    private var restoredViewport: (anchor: ViewportAnchor, source: String, bounds: NSRect)?
     private var map: SourceMap?
     private var displayedSource = ""
     private var displayedMode: EditorMode?
@@ -674,9 +676,22 @@ import AppKit
         return true
     }
 
-    private func captureViewportAnchor() -> ViewportAnchor? {
+    private func captureViewportAnchor(keepingVisibleCaret: Bool = false) -> ViewportAnchor? {
         guard let layout = textView.layoutManager, let container = textView.textContainer,
               let clip = textView.enclosingScrollView?.contentView, !textView.string.isEmpty else { return nil }
+        let selection = textView.selectedRange()
+        if keepingVisibleCaret, selection.length == 0, clip.bounds.minY > 0 {
+            let character = min(selection.location, textView.string.utf16.count - 1)
+            let glyph = layout.glyphIndexForCharacter(at: character)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
+            if line.minY < clip.bounds.maxY, line.maxY > clip.bounds.minY {
+                return ViewportAnchor(sourceOffset: session.selectedSourceRange.location, lineFraction: 0, atTop: false,
+                                      caretOffset: line.minY - clip.bounds.minY)
+            }
+        }
+        if let restoredViewport, restoredViewport.source == session.source, restoredViewport.bounds == clip.bounds {
+            return restoredViewport.anchor
+        }
         let point = NSPoint(x: container.lineFragmentPadding, y: max(0, clip.bounds.minY - textView.textContainerOrigin.y))
         let glyph = layout.glyphIndex(for: point, in: container)
         guard glyph < layout.numberOfGlyphs else { return nil }
@@ -699,11 +714,13 @@ import AppKit
         let glyph = layout.glyphIndexForCharacter(at: character)
         let rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         let clip = scroll.contentView
-        let proposed = anchor.atTop ? 0 : rect.minY + textView.textContainerOrigin.y + anchor.lineFraction * rect.height
+        let lineOffset = anchor.caretOffset.map { -$0 } ?? anchor.lineFraction * rect.height
+        let proposed = anchor.atTop ? 0 : rect.minY + textView.textContainerOrigin.y + lineOffset
         let maximum = max(0, textView.bounds.height - clip.bounds.height)
         (clip as? EditorClipView)?.preservesScrollOrigin = false
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: min(maximum, max(0, proposed))))
         scroll.reflectScrolledClipView(clip)
+        restoredViewport = anchor.caretOffset == nil ? (anchor, session.source, clip.bounds) : nil
     }
 
     private func refresh() {
