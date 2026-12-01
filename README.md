@@ -125,7 +125,7 @@ Xcode 的 Debug 和 Release 均启用 App Sandbox、用户选择文件读写以�
   - 数据、脚本和硬件：SQL、R、Julia、MATLAB、Bash、PowerShell、Lua、Fish、Verilog、SystemVerilog、VHDL、Assembly (GNU)。
   - 配置和构建：JSON、YAML、TOML、Dockerfile、Makefile。
 - 未标注、未知语言或超过 64 Ki 个 UTF-16 代码单元的代码块仍等宽显示。源码模式仍显示 Markdown 原文；不执行 HTML、数学公式或 Mermaid。
-- 高亮在后台运行，复用未变代码块的结果和修改前的语法树。高亮查询与第三方许可证随 EditorKit 打包。更新 SwiftPM 语法后，运行 `sh Scripts/update-highlight-resources.sh` 同步资源（可传入自定义的 `checkouts` 路径）；更新本地语法的锁定提交后，运行 `sh Scripts/update-highlight-resources.sh --refresh-vendored` 同步生成的 C 源码、查询和许可证。最后运行 `swift test --filter CodeHighlightTests`。
+- 代码块高亮由后台的 JavaScriptCore 运行离线 Highlight.js，复用未变代码块的结果。HTML 输出仅用于计算 UTF-16 着色范围，编辑和绘制仍由 AppKit 完成。JS 包和第三方许可证随 EditorKit 打包，正常构建和运行均不需要 Node.js。更新语言定义或依赖版本后，运行 `bash Scripts/build-highlight-resources.sh` 重建资源，再运行 `swift test --filter CodeHighlightTests`。
 - 通过「插入 → 代码块…」指定新代码块的语言。在所见即所得模式，也可以使用当前代码块上方靠右的输入框，或右键使用「代码块语言…」。输入前缀会显示匹配建议，例如输入 `g` 后点击 `go` 即确认；直接键入自定义标签时按回车确认。未支持的标签会原样保留，仅不在 DawnMark 中高亮。标签修改可撤销，不改代码正文。
 - 某些不能安全映射的富文本编辑会被拒绝；源码模式始终保留原始内容供精确编辑。
 - 后台 AST 解析会合并连续输入并丢弃过期结果，但源码变化后仍可能全量更新文本布局；没有声称已实现增量解析或完成 Instruments 性能验收。

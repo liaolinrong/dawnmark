@@ -25,8 +25,7 @@ import Testing
     func supportedLanguageProducesHighlights(language: String, code: String) async throws {
         let snapshot = MarkdownRenderer.snapshot(source: "Before\n\n```\(language)\n\(code)\n```\n\nAfter")
         let block = try #require(snapshot.codeBlocks.first)
-        let grammar = try #require(CodeLanguage(label: language))
-        try #require(grammar.highlightQueryURL != nil)
+        try #require(CodeLanguage(label: language) != nil)
         let highlights = await CodeHighlighter().highlights(in: snapshot)
         #expect(!highlights.isEmpty)
         for highlight in highlights {
@@ -40,7 +39,12 @@ import Testing
         ("YML", "enabled: true # comment", "# comment", .comment),
         ("toml", "release = true", "true", .number),
         ("dockerfile", "FROM alpine:3", "FROM", .keyword),
-        ("makefile", "# comment\nall:\n\t@echo hello", "# comment", .comment)
+        ("makefile", "# comment\nall:\n\t@echo hello", "# comment", .comment),
+        ("tsx", "const element = <div />;", "div", .tag),
+        ("sv", "module demo; logic ready; endmodule", "logic", .keyword),
+        ("vhd", "entity demo is\nend entity demo;", "entity", .keyword),
+        ("fish", "function answer\n    echo 'hello'\nend", "function", .keyword),
+        ("gas", ".text\n.global main\nmain:\n    mov $42, %eax", "mov", .keyword)
     ])
     func expandedGrammarHighlightsExpectedToken(language: String, code: String, token: String, kind: CodeHighlight.Kind) async {
         let snapshot = MarkdownRenderer.snapshot(source: "```\(language)\n\(code)\n```")
@@ -57,21 +61,37 @@ import Testing
         #expect(Set(choices.map(\.title)).count == choices.count)
     }
 
-    @Test func incrementalResultMatchesFreshParseAfterCrossLineEdit() async throws {
+    @Test func escapedMarkupAndUnicodeKeepExactUTF16Offsets() async {
+        let literal = "\"<tag> & ' 📘\""
+        let code = "const message = \(literal);\r\nconst element = <div data-value=\"&amp;\" />;\r\nconst count = 42;"
+        let snapshot = MarkdownRenderer.snapshot(source: "Before 🧪\n\n```tsx\n\(code)\n```")
+        let highlights = await CodeHighlighter().highlights(in: snapshot)
+        let displayed = snapshot.text as NSString
+        for (token, kind) in [(literal, CodeHighlight.Kind.string), ("data-value", .property), ("42", .number)] {
+            let range = displayed.range(of: token)
+            #expect(range.location != NSNotFound)
+            #expect(highlights.contains(CodeHighlight(range: range, kind: kind)))
+        }
+        for (previous, next) in zip(highlights, highlights.dropFirst()) {
+            #expect(NSMaxRange(previous.range) <= next.range.location)
+        }
+    }
+
+    @Test func editedResultMatchesFreshHighlightAfterCrossLineEdit() async throws {
         let highlighter = CodeHighlighter()
         let before = MarkdownRenderer.snapshot(source: "```c\n/* old 📝 */\nint hidden = 1;\n/* end */\nint visible = 2;\n```")
         let after = MarkdownRenderer.snapshot(source: "```c\n/* old 📘 \nint hidden = 1;\n/* end */\nint visible = 2;\n```")
         _ = await highlighter.highlights(in: before)
-        let incremental = await highlighter.highlights(in: after)
+        let edited = await highlighter.highlights(in: after)
         let fresh = await CodeHighlighter().highlights(in: after)
-        #expect(incremental == fresh)
+        #expect(edited == fresh)
         let hidden = (after.text as NSString).range(of: "hidden")
-        #expect(incremental.contains { $0.kind == .comment && NSIntersectionRange($0.range, hidden) == hidden })
+        #expect(edited.contains { $0.kind == .comment && NSIntersectionRange($0.range, hidden) == hidden })
 
         let moved = MarkdownRenderer.snapshot(source: "Paragraph 📝\n\n" + after.source)
         let movedHighlights = await highlighter.highlights(in: moved)
         let offset = try #require(moved.codeBlocks.first).range.location - #require(after.codeBlocks.first).range.location
-        #expect(movedHighlights == incremental.map {
+        #expect(movedHighlights == edited.map {
             CodeHighlight(range: NSRange(location: $0.range.location + offset, length: $0.range.length), kind: $0.kind)
         })
     }
