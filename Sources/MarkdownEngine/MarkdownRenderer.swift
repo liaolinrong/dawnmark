@@ -451,6 +451,18 @@ private struct RenderVisitor: MarkupVisitor {
         return rendered
     }
 
+    func gapStart(after markup: Markup) -> Int {
+        let end = renderedBlockEnd(markup)
+        guard markup is CodeBlock, let block = codeBlocks.last, block.closingFenceEnd == end,
+              block.range.length > 0, text.length == NSMaxRange(block.range),
+              text.character(at: text.length - 1) == 10, end < sourceLength else { return end }
+        if original.character(at: end) == 10 { return end + 1 }
+        if original.character(at: end) == 13 {
+            return end + (end + 1 < sourceLength && original.character(at: end + 1) == 10 ? 2 : 1)
+        }
+        return end
+    }
+
     mutating func append(_ value: String, sourceRange: NSRange, kind: SegmentKind = .text, identity: Bool? = nil, image: String? = nil, isListMarker: Bool = false) {
         guard !value.isEmpty else { return }
         let displayed = NSRange(location: text.length, length: value.utf16.count)
@@ -517,7 +529,9 @@ private struct RenderVisitor: MarkupVisitor {
         var previous: Markup?
         for child in markup.children {
             if blockSpacing, let previous {
-                gap(from: renderedBlockEnd(previous), to: range(child).location)
+                let start = renderedBlockEnd(previous)
+                let visibleStart = min(gapStart(after: previous), range(child).location)
+                gap(from: visibleStart, to: range(child).location, requiresSeparator: visibleStart == start)
             }
             else if let previous, markup is Paragraph || markup is Heading {
                 appendInlineWhitespace(from: NSMaxRange(range(previous)), to: range(child).location)
@@ -538,7 +552,7 @@ private struct RenderVisitor: MarkupVisitor {
         literal(value, sourceRange: NSRange(location: start, length: value.utf16.count))
     }
 
-    mutating func gap(from start: Int, to end: Int) {
+    mutating func gap(from start: Int, to end: Int, requiresSeparator: Bool = true) {
         guard end >= start else { return }
         let gapRange = NSRange(location: start, length: end - start)
         let gap = raw(gapRange) as NSString
@@ -555,7 +569,7 @@ private struct RenderVisitor: MarkupVisitor {
             append("\n", sourceRange: NSRange(location: start + offset - (crlf ? 1 : 0), length: crlf ? 2 : 1), kind: .lineBreak)
             found = true
         }
-        if !found { append("\n", sourceRange: NSRange(location: start, length: 0), kind: .decoration, identity: false) }
+        if !found, requiresSeparator { append("\n", sourceRange: NSRange(location: start, length: 0), kind: .decoration, identity: false) }
     }
 
     mutating func styled(_ markup: Markup, adding added: RenderStyle) {
@@ -584,7 +598,7 @@ private struct RenderVisitor: MarkupVisitor {
             }
         }
         children(document, blockSpacing: true)
-        let end = document.childCount > 0 ? document.child(at: document.childCount - 1).map { renderedBlockEnd($0) } ?? 0 : 0
+        let end = document.childCount > 0 ? document.child(at: document.childCount - 1).map { gapStart(after: $0) } ?? 0 : 0
         if end < sourceLength {
             let tail = NSRange(location: end, length: sourceLength - end)
             if raw(tail).allSatisfy({ $0.isWhitespace }) { literal(raw(tail), sourceRange: tail, kind: .lineBreak) }

@@ -218,6 +218,24 @@ public struct SourceMap: Sendable {
             context = segment?.kind ?? .text
             if listMarker != nil { context = .text }
             continuation = segment?.continuationPrefix ?? ""
+            if range.length == 0, !replacement.isEmpty, context == .code,
+               let segment, NSMaxRange(segment.displayedNSRange) == range.location {
+                let original = source as NSString
+                for container in containers where NSMaxRange(container.displayedNSRange) == range.location {
+                    let end = NSMaxRange(container.sourceNSRange)
+                    guard end > insertion, end < original.length else { continue }
+                    let fence = original.substring(with: NSRange(location: insertion, length: end - insertion))
+                        .trimmingCharacters(in: .whitespaces)
+                    guard fence.count >= 3, let marker = fence.first, marker == "`" || marker == "~",
+                          fence.allSatisfy({ $0 == marker }) else { continue }
+                    let separator = original.character(at: end)
+                    guard separator == 10 || separator == 13 else { continue }
+                    let crlf = separator == 13 && end + 1 < original.length && original.character(at: end + 1) == 10
+                    insertion = end + (crlf ? 2 : 1)
+                    context = .text
+                    break
+                }
+            }
             if context == .inlineCode, insertion > NSMaxRange(segment?.sourceNSRange ?? NSRange(location: insertion, length: 0)) {
                 context = .text
             }

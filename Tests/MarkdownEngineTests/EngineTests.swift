@@ -2327,6 +2327,172 @@ import EditorKit
         #expect(!session.editRendered(range: separator.displayedNSRange, replacement: ""))
     }
 
+    @Test(arguments: [false, true])
+    func firstInputBelowLongCodeBlockKeepsLinePosition(composing: Bool) async throws {
+        let query = "SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id;\n"
+        let prefix = "# SQL\n\n```sql\n" + String(repeating: query, count: 260) + "```\n"
+        let following = "\u{6B63}\u{6587}\n\n# End\n"
+        let source = prefix + following
+        let session = DocumentSession(source: source)
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.makeKeyAndOrderFront(nil)
+        let editor = try #require(controller.textView)
+        window.makeFirstResponder(editor)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let clip = try #require(editor.enclosingScrollView?.contentView)
+        let block = try #require(session.renderSnapshot?.codeBlocks.first)
+        let selection = NSRange(location: NSMaxRange(block.range), length: 0)
+        editor.setSelectedRange(selection)
+        layout.ensureLayout(for: container)
+        editor.sizeToFit()
+        editor.scrollRangeToVisible(selection)
+        func position(_ location: Int) -> CGFloat {
+            layout.ensureLayout(for: container)
+            let glyph = layout.glyphIndexForCharacter(at: location)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + editor.textContainerOrigin.y - clip.bounds.minY
+        }
+        let before = position(selection.location)
+        var marked: CGFloat?
+        if composing {
+            editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            try #require(editor.hasMarkedText())
+            #expect(session.source == source)
+            marked = position(editor.markedRange().location)
+        }
+        let inserted = composing ? "\u{4F60}" : "note"
+        editor.insertText(inserted, replacementRange: composing ? editor.markedRange() : selection)
+        let token = (editor.string as NSString).range(of: inserted)
+        try #require(token.location != NSNotFound)
+        let immediate = position(token.location)
+        await session.waitForRendering()
+        let finalToken = (editor.string as NSString).range(of: inserted)
+        try #require(finalToken.location != NSNotFound)
+        let settled = position(finalToken.location)
+        #expect(session.source == prefix + inserted + following)
+        #expect(abs(immediate - settled) < 1, "before=\(before), immediate=\(immediate), settled=\(settled)")
+        if let marked { #expect(abs(marked - settled) < 1, "before=\(before), marked=\(marked), settled=\(settled)") }
+    }
+
+    @Test(arguments: ["", "After"])
+    func firstCharacterBelowCodeBlockKeepsLinePosition(following: String) async throws {
+        let source = "```sql\nSELECT 1;\n```\n" + following
+        let session = DocumentSession(source: source)
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        controller.view.layoutSubtreeIfNeeded()
+        let editor = try #require(controller.textView)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let block = try #require(session.renderSnapshot?.codeBlocks.first)
+        editor.setSelectedRange(NSRange(location: NSMaxRange(block.range), length: 0))
+        func lineY() throws -> CGFloat {
+            let range = (editor.string as NSString).range(of: "note")
+            try #require(range.location != NSNotFound)
+            layout.ensureLayout(for: container)
+            let glyph = layout.glyphIndexForCharacter(at: range.location)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+        }
+        editor.insertText("note", replacementRange: editor.selectedRange())
+        let immediate = try lineY()
+        await session.waitForRendering()
+        let settled = try lineY()
+        #expect(session.source == "```sql\nSELECT 1;\n```\nnote" + following)
+        #expect(abs(immediate - settled) < 1, "immediate=\(immediate), settled=\(settled)")
+    }
+
+    @Test(arguments: [EditorMode.richText, .source])
+    func repeatedReturnScrollsToNewCaret(mode: EditorMode) throws {
+        let session = DocumentSession(source: String(repeating: "Paragraph text.\n\n", count: 40) + "##### haha\n")
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        controller.mode = mode
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.makeKeyAndOrderFront(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        let editor = try #require(controller.textView)
+        window.makeFirstResponder(editor)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let clip = try #require(editor.enclosingScrollView?.contentView)
+        let end = NSRange(location: editor.string.utf16.count, length: 0)
+        editor.setSelectedRange(end)
+        editor.scrollRangeToVisible(end)
+        let initialOrigin = clip.bounds.minY
+        let original = session.source
+        for count in 1...8 {
+            editor.insertNewline(nil)
+            layout.ensureLayout(for: container)
+            let line = layout.extraLineFragmentRect.offsetBy(dx: 0, dy: editor.textContainerOrigin.y)
+            #expect(session.source == original + String(repeating: "\n", count: count))
+            #expect(editor.selectedRange() == NSRange(location: editor.string.utf16.count, length: 0))
+            #expect(line.height > 0 && line.minY < clip.bounds.maxY && line.maxY > clip.bounds.minY)
+        }
+        #expect(clip.bounds.minY > initialOrigin)
+    }
+
+    @Test(arguments: [false, true])
+    func firstCharacterAfterTrailingHeadingKeepsViewportStable(composing: Bool) async throws {
+        let query = "SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id;\n"
+        let source = "# SQL\n\n```sql\n" + String(repeating: query, count: 260) + "```\n\n##### haha\n"
+        let session = DocumentSession(source: source)
+        session.renderNow()
+        let controller = MarkdownEditorController(session: session)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.makeKeyAndOrderFront(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        let editor = try #require(controller.textView)
+        window.makeFirstResponder(editor)
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let clip = try #require(editor.enclosingScrollView?.contentView)
+        let end = NSRange(location: editor.string.utf16.count, length: 0)
+        editor.setSelectedRange(end)
+        layout.ensureLayout(for: container)
+        editor.sizeToFit()
+        editor.scrollRangeToVisible(end)
+        func linePosition(at offset: Int) -> CGFloat {
+            layout.ensureLayout(for: container)
+            let line = offset == editor.string.utf16.count ? layout.extraLineFragmentRect
+                : layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: offset), effectiveRange: nil)
+            return line.minY + editor.textContainerOrigin.y - clip.bounds.minY
+        }
+        let before = linePosition(at: end.location)
+        let heading = (editor.string as NSString).range(of: "haha")
+        try #require(heading.location != NSNotFound)
+        let beforeGap = before - linePosition(at: heading.location)
+        var markedPositions: [CGFloat] = []
+        if composing {
+            for pinyin in ["n", "ni"] {
+                editor.setMarkedText(pinyin, selectedRange: NSRange(location: pinyin.utf16.count, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                try #require(editor.hasMarkedText())
+                #expect(session.source == source)
+                markedPositions.append(linePosition(at: end.location))
+            }
+        }
+        let character = composing ? "\u{4F60}" : "d"
+        editor.insertText(character, replacementRange: composing ? editor.markedRange() : end)
+        let immediate = linePosition(at: end.location)
+        await session.waitForRendering()
+        let settled = linePosition(at: end.location)
+        #expect(session.source == source + character)
+        #expect(abs(beforeGap - (settled - linePosition(at: heading.location))) < 1)
+        #expect(abs(before - settled) < 1, "before=\(before) settled=\(settled)")
+        #expect(abs(immediate - settled) < 1, "before=\(before) immediate=\(immediate) settled=\(settled)")
+        for marked in markedPositions {
+            #expect(abs(marked - settled) < 1, "before=\(before) marked=\(marked) settled=\(settled)")
+        }
+    }
+
     @Test func pastedImageAndThumbnailKeepVisibleContentStable() async throws {
         @MainActor final class ScrollChanges {
             var origins: [CGFloat] = []

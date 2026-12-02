@@ -176,6 +176,8 @@ import AppKit
         editor.editingAllowed = { [weak self] in self?.canEdit == true }
         editor.onCompositionStart = { [weak self] in self?.beginComposition() }
         editor.onCompositionEnd = { [weak self] in self?.endComposition() }
+        editor.compositionInsertionRange = { [weak self] in self?.compositionRangeBelowClosingFence($0) }
+        editor.insertionParagraphStyle = { [weak self] in self?.bodyStyleAfterTrailingHeading(at: $0) }
         editor.onToggleCheckbox = { [weak self] in self?.toggleCheckbox(atDisplayedOffset: $0) == true }
         editor.onListNewline = { [weak self] in
             guard let self, self.mode == .richText else { return false }
@@ -406,9 +408,15 @@ import AppKit
               let end = block.closingFenceEnd else { return false }
         let source = session.source
         let newline = source.contains("\r\n") ? "\r\n" : source.contains("\r") && !source.contains("\n") ? "\r" : "\n"
+        let original = source as NSString
+        var insertion = end
+        if insertion < original.length, original.character(at: insertion) == 13 { insertion += 1 }
+        if insertion < original.length, original.character(at: insertion) == 10 { insertion += 1 }
+        let replacement = insertion == end ? newline + newline : newline
         session.selectedSourceRange = NSRange(location: end, length: 0)
-        return session.apply([SourcePatch(range: session.selectedSourceRange, replacement: newline)],
-                     selectionAfter: NSRange(location: end + newline.utf16.count, length: 0))
+        let range = NSRange(location: insertion, length: 0)
+        return session.apply([SourcePatch(range: range, replacement: replacement)],
+                 selectionAfter: NSRange(location: insertion + replacement.utf16.count, length: 0))
     }
 
     private func insertNewlineBeforeBlock() -> Bool {
@@ -580,12 +588,17 @@ import AppKit
             }) == true
         let colorEdit = !editsCodeInPlace && patches.count == 1 && patches[0].replacement == replacementString
             ? codeColorEdit(in: editingRange, replacement: replacementString) : nil
+        let insertionCrossesClosingFence = mode == .richText && editingRange.length == 0
+            && !replacementString.isEmpty && patches.first?.range.location != sourceRange?.location
+            && map?.segments.contains(where: {
+                $0.kind == .code && NSMaxRange($0.displayedNSRange) == editingRange.location
+            }) == true
         applyingNativeEdit = true
         let accepted = session.apply(patches)
         applyingNativeEdit = false
         pendingCodeColorEdit = accepted ? colorEdit : nil
         defer { pendingCodeColorEdit = nil }
-        if accepted, deletingHorizontalRule || deletingListMarker || insertingInsideListMarker || insertingWhitespace {
+        if accepted, deletingHorizontalRule || deletingListMarker || insertingInsideListMarker || insertingWhitespace || insertionCrossesClosingFence {
             session.renderNow()
             return false
         }
@@ -598,11 +611,27 @@ import AppKit
             return false
         }
         if accepted {
+                if !replacementString.isEmpty, !replacementString.contains(where: \.isNewline),
+                    let paragraph = bodyStyleAfterTrailingHeading(at: affectedCharRange) {
+                     textView.typingAttributes[.paragraphStyle] = paragraph
+            }
             renderedSnapshotSource = nil
             if mode == .richText { map = map?.replacing(displayed: affectedCharRange, with: replacementString, patches: patches) }
             displayedSource = session.source
         }
         return accepted
+    }
+
+    private func bodyStyleAfterTrailingHeading(at range: NSRange) -> NSParagraphStyle? {
+        let displayed = textView.string as NSString
+        guard mode == .richText, range.length == 0, range.location == displayed.length,
+              let heading = session.renderSnapshot?.headings.last else { return nil }
+        let headingEnd = NSMaxRange(heading.displayedRange)
+        guard headingEnd < displayed.length, displayed.substring(from: headingEnd).allSatisfy(\.isNewline) else { return nil }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        paragraph.paragraphSpacing = 6
+        return paragraph
     }
 
     public func textDidChange(_ notification: Notification) {
@@ -612,6 +641,9 @@ import AppKit
     }
     public func textViewDidChangeSelection(_ notification: Notification) {
         guard !refreshing, !textView.isComposing else { return }
+        if let paragraph = bodyStyleAfterTrailingHeading(at: textView.selectedRange()) {
+            textView.typingAttributes[.paragraphStyle] = paragraph
+        }
         session.selectedSourceRange = selectedSourceRange()
         if pendingStyleSelection != session.selectedSourceRange { clearPendingStyles() }
         outlineSidebar.selectHeading(atSourceOffset: session.selectedSourceRange.location)
@@ -789,6 +821,9 @@ import AppKit
         }
         textView.window?.invalidateCursorRects(for: textView)
         textView.typingAttributes = [.font: mode == .source ? NSFont.monospacedSystemFont(ofSize: Typography.source, weight: .regular) : NSFont.systemFont(ofSize: Typography.body), .foregroundColor: NSColor.textColor]
+        if let paragraph = bodyStyleAfterTrailingHeading(at: textView.selectedRange()) {
+            textView.typingAttributes[.paragraphStyle] = paragraph
+        }
         updateCodeLanguagePicker()
     }
 
@@ -912,6 +947,17 @@ import AppKit
             if let token, end == NSMaxRange(token.range) { tokenIndex += 1 }
         }
         hasCodeColors = !highlights.isEmpty
+    }
+
+    private func compositionRangeBelowClosingFence(_ range: NSRange) -> NSRange? {
+        guard mode == .richText, range.length == 0, let map,
+              let snapshot = session.renderSnapshot, snapshot.source == session.source,
+              snapshot.codeBlocks.contains(where: { $0.closingFenceEnd != nil && $0.range.length > 0 && NSMaxRange($0.range) == range.location }) else { return nil }
+        let displayed = textView.string as NSString
+        guard range.location < displayed.length, displayed.character(at: range.location) == 10 else { return nil }
+        let next = NSRange(location: range.location + 1, length: 0)
+        let insertion = map.patches(forDisplayedRange: range, replacement: "a", source: session.source)?.first?.range
+        return insertion == map.sourceRange(forDisplayedRange: next) ? next : nil
     }
 
     private func beginComposition() {

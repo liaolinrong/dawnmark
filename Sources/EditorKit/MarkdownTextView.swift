@@ -9,6 +9,8 @@ import MarkdownEngine
     public var editingAllowed: (() -> Bool)?
     public var onCompositionStart: (() -> Void)?
     public var onCompositionEnd: (() -> Void)?
+    var compositionInsertionRange: ((NSRange) -> NSRange?)?
+    var insertionParagraphStyle: ((NSRange) -> NSParagraphStyle?)?
     public var onToggleCheckbox: ((Int) -> Bool)?
     public var onListNewline: (() -> Bool)?
     public var onListIndent: ((Bool) -> Bool)?
@@ -419,8 +421,12 @@ import MarkdownEngine
 
     public override func insertNewline(_ sender: Any?) {
         guard editingAllowed?() != false else { return }
-        if !isComposing, !hasMarkedText(), onListNewline?() == true { return }
-        super.insertNewline(sender)
+        if isComposing || hasMarkedText() || onListNewline?() != true {
+            super.insertNewline(sender)
+        }
+        if !isComposing, !hasMarkedText() {
+            scrollRangeToVisible(selectedRange())
+        }
     }
 
     public override func insertTab(_ sender: Any?) {
@@ -449,7 +455,8 @@ import MarkdownEngine
               let storage = textStorage, storage.length > 0 else { return }
         let location = replacementRange.location == NSNotFound ? selectedRange().location : replacementRange.location
         guard location <= storage.length,
-              let paragraph = storage.attribute(.paragraphStyle, at: min(location, storage.length - 1), effectiveRange: nil) as? NSParagraphStyle else { return }
+                            let paragraph = insertionParagraphStyle?(NSRange(location: location, length: replacementRange.length))
+                                ?? storage.attribute(.paragraphStyle, at: min(location, storage.length - 1), effectiveRange: nil) as? NSParagraphStyle else { return }
         var attributes = typingAttributes
         attributes[.paragraphStyle] = paragraph
         typingAttributes = attributes
@@ -457,6 +464,14 @@ import MarkdownEngine
 
     public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         guard editingAllowed?() != false else { return }
+        var replacementRange = replacementRange
+        if !isComposing, !hasMarkedText() {
+            let insertion = replacementRange.location == NSNotFound ? self.selectedRange() : replacementRange
+            if let adjusted = compositionInsertionRange?(insertion) {
+                setSelectedRange(adjusted)
+                replacementRange = adjusted
+            }
+        }
         prepareInsertionParagraphStyle(replacementRange: replacementRange)
         if !isComposing { isComposing = true; onCompositionStart?() }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)

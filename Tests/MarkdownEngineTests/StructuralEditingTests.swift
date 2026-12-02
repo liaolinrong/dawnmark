@@ -27,13 +27,48 @@ func backspaceAcrossWholeCodeBlockRemovesHiddenFences(fence: String) throws {
     session.renderNow()
     try #require(session.source == source)
 
-    editor.setSelectedRange(NSRange(location: start.location, length: end.location - start.location - 1))
+    editor.setSelectedRange(NSRange(location: start.location, length: end.location - start.location))
     editor.deleteBackward(nil)
     session.renderNow()
     #expect(session.source == prefix + "\nAfter")
     #expect(session.renderSnapshot?.codeBlocks.map(\.language) == ["sql"])
     session.undoManager.undo()
     #expect(session.source == source)
+}
+
+@Test(arguments: ["\n", "\r\n"], [0, 1, 2])
+func closingFenceDoesNotAddAVisibleBlankLine(newline: String, blankLines: Int) {
+    let source = ["```sql", "SELECT 1;", "```", ""].joined(separator: newline)
+        + String(repeating: newline, count: blankLines) + "After"
+    let snapshot = MarkdownRenderer.snapshot(source: source)
+    #expect(snapshot.text == "SELECT 1;" + String(repeating: "\n", count: blankLines + 1) + "After")
+}
+
+@MainActor @Test(arguments: ["\n", "\r\n"], ["", "After"])
+func typingOnFirstLineBelowCodeBlockKeepsTextOutsideFence(newline: String, following: String) throws {
+    let prefix = ["```sql", "SELECT 1;", "```", ""].joined(separator: newline)
+    let session = DocumentSession(source: prefix + following)
+    let controller = MarkdownEditorController(session: session)
+    _ = controller.view
+    session.renderNow()
+    let editor = controller.textView!
+    let block = try #require(session.renderSnapshot?.codeBlocks.first)
+    let boundary = NSMaxRange(block.range)
+    editor.setSelectedRange(NSRange(location: boundary - 1, length: 0))
+    editor.insertText(" -- inside", replacementRange: editor.selectedRange())
+    #expect(session.source == (prefix + following).replacingOccurrences(of: "SELECT 1;", with: "SELECT 1; -- inside"))
+    session.undoManager.undo()
+    session.renderNow()
+    try #require(session.source == prefix + following)
+    editor.setSelectedRange(NSRange(location: boundary, length: 0))
+    editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    try #require(editor.hasMarkedText())
+    #expect(session.source == prefix + following)
+    editor.insertText("\u{4F60}", replacementRange: editor.markedRange())
+    editor.insertText("notes", replacementRange: editor.selectedRange())
+    session.renderNow()
+    #expect(session.source == prefix + "\u{4F60}notes" + following)
+    #expect(session.renderSnapshot?.codeBlocks.first?.range.length == block.range.length)
 }
 
 @MainActor @Test(arguments: ["\n", "\r\n"], ["```go\n```\n\nAfter", "After"])
@@ -48,12 +83,13 @@ func backspaceAfterClosingFenceKeepsFollowingLineSeparate(newline: String, follo
         let editor = controller.textView!
         let block = try #require(session.renderSnapshot?.codeBlocks.first)
         let boundary = NSMaxRange(block.range)
-        editor.setSelectedRange(NSRange(location: boundary + 1, length: 0))
+        let selection = boundary + (blank.isEmpty ? 0 : 1)
+        editor.setSelectedRange(NSRange(location: selection, length: 0))
         editor.deleteBackward(nil)
         session.renderNow()
         #expect(session.source == prefix + suffix)
         #expect(session.renderSnapshot?.codeBlocks.map(\.language) == (following.hasPrefix("```") ? ["sql", "go"] : ["sql"]))
-        if blank.isEmpty { #expect(editor.selectedRange() == NSRange(location: boundary, length: 0)) }
+        if blank.isEmpty { #expect(editor.selectedRange() == NSRange(location: boundary - 1, length: 0)) }
     }
 }
 
@@ -114,7 +150,7 @@ func returnOnEmptyLineAfterFencedCodeBlock(marker: String, newline: String, trai
     editor.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
     editor.insertNewline(nil)
     session.renderNow()
-    #expect(session.source == source + newline)
+    #expect(session.source == source + (trailingCount == 0 ? newline + newline : newline))
     #expect(editor.string == before + newline)
     #expect(editor.selectedRange() == NSRange(location: before.utf16.count + newline.utf16.count, length: 0))
     session.undoManager.undo()
